@@ -412,6 +412,7 @@
     }
     if (!byId.has(me.id)) byId.set(me.id, { peer: 'me', sameTab: true, presence: { id: me.id, n: me.n, a: me.a, ok: me.ok, g: me.g, h: me.h }, updatedAt: Date.now() });
     const all = [...byId.values()];
+    assignColors(byId.keys());
     const players = all
       .filter(p => p.presence.ok === true && typeof p.presence.n === 'string' && p.presence.n.trim())
       .sort((x, y) => String(x.presence.n).localeCompare(String(y.presence.n), 'en'));
@@ -427,7 +428,20 @@
     const p = S.byId.get(id);
     return p && typeof p.presence.n === 'string' && p.presence.n ? p.presence.n : 'Someone who left';
   };
-  const colorOf = id => { let x = 0; for (const c of String(id)) x = (x * 31 + c.charCodeAt(0)) >>> 0; return PALETTE[x % PALETTE.length]; };
+  // Avatar colours: a stable slot per id, and when two people land on the same slot the later one moves to the next free one,
+  // so a team of up to eight never shares a colour. Everyone computes the same result from the same list of ids.
+  const hashSlot = id => { let x = 0; for (const c of String(id)) x = (x * 31 + c.charCodeAt(0)) >>> 0; return x % PALETTE.length; };
+  let colorSlots = new Map();
+  function assignColors(ids) {
+    const used = new Set(), slots = new Map();
+    for (const id of [...ids].sort()) {
+      let k = hashSlot(id);
+      for (let n = 0; n < PALETTE.length && used.has(k); n++) k = (k + 1) % PALETTE.length;
+      used.add(k); slots.set(id, k);
+    }
+    colorSlots = slots;
+  }
+  const colorOf = id => PALETTE[colorSlots.has(id) ? colorSlots.get(id) : hashSlot(id)];
   const initialOf = n => (String(n).trim()[0] || '?').toUpperCase();
   const guessOf = (p, r) => { const v = p.presence.g && p.presence.g[String(r)]; return Array.isArray(v) && typeof v[0] === 'string' ? { id: v[0], k: Number(v[1]) || 99 } : null; };
   const roundKey = H => `${H.since}:${H.round}`;
@@ -563,7 +577,7 @@
       const ok = myGuess && myGuess.id === targetId;
       wrap.append(eyebrow,
         el('div', { class: 'result-banner ' + (myGuess ? (ok ? 'good' : 'bad') : 'neutral') },
-          myGuess ? (ok ? `Correct! +${ptsFor(myGuess.k)} pts` : 'Not this time…') : 'You didn\'t lock in a guess'),
+          myGuess ? (ok ? `Correct! +${ptsFor(myGuess.k)} pt${ptsFor(myGuess.k) === 1 ? '' : 's'}` : 'Not this time…') : 'You didn\'t lock in a guess'),
         el('p', { class: 'lead' }, 'It was ', el('strong', null, nameOf(S, targetId)), myGuess && !ok ? `. You said ${nameOf(S, myGuess.id)}.` : '.'),
         pointsPanel(S));
       return;
