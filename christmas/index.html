@@ -275,6 +275,10 @@
     .rules-btn { padding: 6px 11px; font-size: 13px; }
   }
   .roomcode { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .06em; color: var(--ink); }
+  .qrwrap { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+  .qrwrap > .stack { flex: 1; min-width: 180px; }
+  .qr { width: 148px; height: 148px; flex: none; border-radius: 10px; }
+  .stage .qr { width: 220px; height: 220px; }
   .sharebox { display: flex; gap: 8px; align-items: stretch; }
   .sharebox input { flex: 1; min-width: 0; padding: 12px 14px; border: 1.5px solid var(--line); border-radius: 999px; background: var(--surface); font-size: 15px; }
   .brand .tag { background: var(--berry); color: var(--berry-ink); }
@@ -331,6 +335,7 @@
 </dialog>
 <canvas id="confetti" hidden></canvas>
 
+<script src="../qrcode.js"></script>
 <script>
 (() => {
   'use strict';
@@ -962,6 +967,24 @@
         officeMsg ? el('p', { class: 'muted', style: 'margin:0' }, officeMsg) : null));
   }
 
+  // The room link as a QR code, drawn as an SVG. Always dark on white, whatever the theme, so cameras can read it.
+  function qrFor(text) {
+    if (typeof qrcode !== 'function') return null;
+    try {
+      const q = qrcode(0, 'M'); q.addData(text); q.make();
+      const n = q.getModuleCount(), pad = 3, NS = 'http://www.w3.org/2000/svg';
+      let d = '';
+      for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (q.isDark(y, x)) d += `M${x + pad} ${y + pad}h1v1h-1z`;
+      const svg = document.createElementNS(NS, 'svg');
+      svg.setAttribute('viewBox', `0 0 ${n + pad * 2} ${n + pad * 2}`); svg.setAttribute('class', 'qr'); svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', 'QR code with the link to this game room');
+      svg.setAttribute('shape-rendering', 'crispEdges');
+      const bg = document.createElementNS(NS, 'rect'); bg.setAttribute('width', '100%'); bg.setAttribute('height', '100%'); bg.setAttribute('fill', '#ffffff');
+      const path = document.createElementNS(NS, 'path'); path.setAttribute('d', d); path.setAttribute('fill', '#000000');
+      svg.append(bg, path);
+      return svg;
+    } catch { return null; }
+  }
+
   function shareBox() {
     const link = roomLink(CODE);
     const inp = el('input', { type: 'text', readonly: '', value: link, 'aria-label': 'Game link', on: { focus: e => e.target.select() } });
@@ -970,9 +993,11 @@
       btn.textContent = 'Copied';
       setTimeout(() => { btn.textContent = 'Copy link'; }, 1500);
     } } }, 'Copy link');
-    return el('div', { class: 'stack', style: 'gap:8px' },
+    const help = el('p', { class: 'muted', style: 'margin:0' }, 'Link not working for someone? They can open ', el('strong', null, location.host + location.pathname), ' and type the room code ', el('strong', { class: 'roomcode' }, prettyCode(CODE)), '.');
+    const qr = qrFor(link);
+    return el('div', { class: 'stack', style: 'gap:10px' },
       el('div', { class: 'sharebox' }, inp, btn),
-      el('p', { class: 'muted', style: 'margin:0' }, 'Link not working for someone? They can open ', el('strong', null, location.host + location.pathname), ' and type the room code ', el('strong', { class: 'roomcode' }, prettyCode(CODE)), '.'));
+      qr ? el('div', { class: 'qrwrap' }, qr, el('div', { class: 'stack', style: 'gap:6px' }, el('strong', null, 'Scan to join from your phone'), help)) : help);
   }
 
   function hostFooter(S) {
