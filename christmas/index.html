@@ -278,13 +278,32 @@
   .sharebox { display: flex; gap: 8px; align-items: stretch; }
   .sharebox input { flex: 1; min-width: 0; padding: 12px 14px; border: 1.5px solid var(--line); border-radius: 999px; background: var(--surface); font-size: 15px; }
   .brand .tag { background: var(--berry); color: var(--berry-ink); }
-  .step { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 10px; align-items: start; }
+  .step.num { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 10px; align-items: start; }
+  .step.old .door { width: 30px; height: 30px; font-size: 14px; margin: 4px 3px 0; }
   .door {
     width: 36px; height: 36px; margin-top: 8px; border: 2px dashed var(--berry); border-radius: 6px;
     display: grid; place-items: center; color: var(--berry);
     font-family: "Bricolage Grotesque", sans-serif; font-weight: 800; font-size: 17px; font-variant-numeric: tabular-nums;
   }
   .step.new .door { background: var(--berry); color: var(--berry-ink); border-style: solid; }
+  .step { min-width: 0; }
+  .step.old .clue { padding: 9px 14px; }
+  .step.old .clue .a, .stage .step.old .clue .a { font-size: 17px; }
+  .step.old .clue-row .clue .a, .stage .step.old .clue-row .clue .a { font-size: 15px; }
+  .clue-row { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+  @media (max-width: 560px) { .clue-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } .clue-row .clue { padding: 10px 12px; } }
+  .submitbar {
+    position: sticky; bottom: 10px; z-index: 2; display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between;
+    background: var(--surface); border: 1.5px solid var(--ink); border-radius: 16px; padding: 10px 12px 10px 16px; box-shadow: var(--shadow);
+  }
+  .submitbar .count { display: grid; gap: 2px; font-size: 15px; min-width: 0; }
+  .submitbar .actions { margin-left: auto; flex-wrap: nowrap; }
+  .submitbar .btn { padding: 11px 18px; white-space: nowrap; }
+  @media (max-width: 400px) { .rules-btn .wide { display: none; } }
+  .cane { height: 6px; background: repeating-linear-gradient(-45deg, var(--berry) 0 10px, #fffdf5 10px 20px); }
+  .topbar { border-bottom: none; }
+  .tile { padding-top: 22px; }
+  .tile::before { content: ""; position: absolute; top: 7px; left: 50%; width: 8px; height: 8px; margin-left: -4px; border-radius: 50%; background: var(--board); box-shadow: inset 0 1px 1px rgba(0,0,0,.35); }
   canvas#confetti { position: fixed; inset: 0; pointer-events: none; width: 100%; height: 100%; }
 
   @media (prefers-reduced-motion: reduce) {
@@ -296,9 +315,10 @@
 
 <header class="topbar">
   <div class="brand"><span class="tag">HO HO</span> Who's Who</div>
-  <button class="rules-btn" id="rulesBtn" type="button">Rules &amp; demo</button>
+  <button class="rules-btn" id="rulesBtn" type="button">Rules<span class="wide"> &amp; demo</span></button>
   <button class="status" id="status" type="button" title="Show connection details"><span class="dot" id="dot"></span><span id="statusText">Connecting…</span></button>
 </header>
+<div class="cane" aria-hidden="true"></div>
 <div id="diag" hidden></div>
 
 <main id="app"></main>
@@ -350,10 +370,11 @@
   const MAX_ANS = 90;
   const MAX_NAME = 24;
   const MIN_PLAYERS = 3;
+  const NUMBERED = true;                    // clues carry advent-door numbers
   const MAX_PTS = 5;                       // guess on the first clue
   const ptsFor = k => Math.max(1, MAX_PTS + 1 - k);
   const PALETTE = ['#f2b632', '#f29a8e', '#9ad1b4', '#f5e6b8', '#e8b4b8', '#b9d8e8', '#c7e3a4', '#f7c873'];   // avatars
-  const FESTIVE = ['#c8322e', '#1f7a55', '#f2b632', '#ffffff', '#e9d8a6'];                                   // confetti
+  const FESTIVE = ['#c8322e', '#1f7a55', '#f2b632', '#ffffff', '#ffffff', '#e9d8a6'];                                   // confetti
 
   // ---------- per-tab session state (never leaves this browser tab) ----------
   const ss = {
@@ -497,6 +518,8 @@
     }
     return e;
   }
+  // like node.append, but skips null/false instead of printing them as text
+  const put = (node, ...kids) => { node.append(...kids.flat().filter(k => k !== null && k !== undefined && k !== false)); return node; };
   const avatar = (id, n) => el('span', { class: 'avatar', style: `background:${colorOf(id)}` }, initialOf(n));
 
   // one tile on the board. opts: {down, sel, hit, pending, badge, badgeOk, onClick}
@@ -508,23 +531,29 @@
   }
 
   // clues revealed so far, in reveal order; the newest step is highlighted
-  function cluesBlock(S, H, showAll) {
+  // During a round the newest clue comes first, so it is always on screen; older ones shrink below it.
+  // `part`: 'all', or 'latest' / 'earlier' to split them (on a phone the board sits between the two).
+  // At the reveal (showAll) every clue is listed in the order it came out.
+  function cluesBlock(S, H, showAll, part = 'all') {
     const target = S.byId.get(H.order[H.round]);
-    if (!target) return el('div', { class: 'notice warn' }, 'This person has disconnected.');
+    if (!target) return part === 'earlier' ? null : el('div', { class: 'notice warn' }, 'This person has disconnected.');
     const a = Array.isArray(target.presence.a) ? target.presence.a : [];
     const steps = Array.isArray(H.co) ? H.co : [];
     const upto = showAll ? steps.length : Math.min(H.k || 1, steps.length);
-    const box = el('div', { class: 'clues' });
+    const out = [];
     for (let s = 0; s < upto; s++) {
       const idx = (Array.isArray(steps[s]) ? steps[s] : []).filter(i => Q[i] && String(a[i] || '').trim());
       if (!idx.length) continue;
       const isNew = !showAll && s === upto - 1;
+      if ((part === 'latest' && !isNew) || (part === 'earlier' && isNew)) continue;
       const items = idx.map(i => el('div', { class: 'clue' + (isNew ? ' new' : '') }, el('div', { class: 'q' }, Q[i].q), el('div', { class: 'a' }, String(a[i]).trim())));
-      // each clue opens like an advent-calendar door, numbered in the order it came out
-      box.append(el('div', { class: 'step' + (isNew ? ' new' : '') }, el('span', { class: 'door', 'aria-label': 'Clue ' + (s + 1) }, String(s + 1)),
+      out.push(el('div', { class: 'step' + (NUMBERED ? ' num' : '') + (isNew ? ' new' : showAll ? '' : ' old') },
+        NUMBERED ? el('span', { class: 'door', 'aria-label': 'Clue ' + (s + 1) }, String(s + 1)) : null,
         idx.length > 1 ? el('div', { class: 'clue-row' }, ...items) : items[0]));
     }
-    return box;
+    if (!out.length) return null;
+    if (!showAll) out.reverse();
+    return el('div', { class: 'clues' }, ...out);
   }
   // order in which a person's answers come out: vague either/or picks first (four at a time), then the telling ones
   function stepsFor(S, id) {
@@ -559,7 +588,7 @@
     app.append(wrap);
 
     if (!H || H.phase === 'lobby') {
-      wrap.append(
+      put(wrap, 
         el('p', { class: 'eyebrow' }, 'Card submitted'),
         el('h1', null, 'You\'re on the board'),
         el('p', { class: 'lead' }, H ? 'The person sharing their screen will start once everyone is in.' : 'Nobody has taken the shared screen yet. The game starts when someone picks "I\'m sharing the screen".'),
@@ -573,7 +602,7 @@
     if (room && room.resumeOffice && !H.wiped) room.resumeOffice();
     if (H.phase === 'end') {
       if (H.wiped && room && room.leaveOffice) room.leaveOffice();
-      wrap.append(el('p', { class: 'eyebrow' }, 'Final'), el('h1', null, 'Leaderboard'), podium(S));
+      put(wrap, el('p', { class: 'eyebrow' }, 'Final'), el('h1', null, 'Leaderboard'), podium(S));
       return;
     }
 
@@ -582,7 +611,7 @@
     const myGuess = guessOf({ presence: me }, r);
 
     if (targetId === me.id) {
-      wrap.append(eyebrow, el('h1', null, 'It\'s you on the board!'),
+      put(wrap, eyebrow, el('h1', null, 'It\'s you on the board!'),
         el('p', { class: 'lead' }, 'Poker face. These are the clues everyone has seen so far.'),
         cluesBlock(S, H, H.phase === 'reveal'), H.phase === 'reveal' ? pointsPanel(S) : null);
       return;
@@ -590,7 +619,7 @@
 
     if (H.phase === 'reveal') {
       const ok = myGuess && myGuess.id === targetId;
-      wrap.append(eyebrow,
+      put(wrap, eyebrow,
         el('div', { class: 'result-banner ' + (myGuess ? (ok ? 'good' : 'bad') : 'neutral') },
           myGuess ? (ok ? `Correct! +${ptsFor(myGuess.k)} pt${ptsFor(myGuess.k) === 1 ? '' : 's'}` : 'Not this time…') : 'You didn\'t lock in a guess'),
         el('p', { class: 'lead' }, 'It was ', el('strong', null, nameOf(S, targetId)), myGuess && !ok ? `. You said ${nameOf(S, myGuess.id)}.` : '.'),
@@ -605,17 +634,20 @@
     const others = S.players.filter(p => p.presence.id !== me.id);
     const worth = ptsFor(H.k || 1);
 
-    wrap.append(eyebrow, el('h1', null, 'Who is it?'), cluesBlock(S, H, false));
+    put(wrap, eyebrow, el('h1', null, 'Who is it?'), cluesBlock(S, H, false, 'latest'));
+    const earlier = cluesBlock(S, H, false, 'earlier');
+    const earlierBlock = earlier ? [el('p', { class: 'eyebrow', style: 'margin-top:8px' }, 'Earlier clues'), earlier] : [];
 
     if (myGuess) {
-      wrap.append(
+      put(wrap, 
         el('div', { class: 'result-banner neutral' }, `Locked in: ${nameOf(S, myGuess.id)}`),
         el('p', { class: 'muted' }, `If you're right, that's ${ptsFor(myGuess.k)} pts. Watch the shared screen for the reveal.`),
-        el('div', { class: 'board small' }, ...others.map(p => tile(p.presence.id, p.presence.n, { down: p.presence.id !== myGuess.id, hit: p.presence.id === myGuess.id }))));
+        el('div', { class: 'board small' }, ...others.map(p => tile(p.presence.id, p.presence.n, { down: p.presence.id !== myGuess.id, hit: p.presence.id === myGuess.id }))),
+        ...earlierBlock);
       return;
     }
 
-    wrap.append(
+    put(wrap, 
       el('div', { class: 'actions', style: 'justify-content:space-between' },
         el('div', { class: 'seg', role: 'group', 'aria-label': 'Board mode' },
           el('button', { type: 'button', class: mode === 'flip' ? 'on' : '', on: { click: () => { mode = 'flip'; pick = null; render(); } } }, 'Flip down'),
@@ -638,7 +670,8 @@
             el('button', { class: 'btn accent', on: { click: () => setMe({ g: { ...me.g, [String(r)]: [pick, H.k || 1] } }) } }, `Lock in ${nameOf(S, pick)} for ${worth} pt${worth === 1 ? '' : 's'}`))
         : el('p', { class: 'muted' }, mode === 'flip'
             ? `Tap to flip down the people it can't be. ${others.length - down.size} still standing. Guess early for more points, but you only get one shot.`
-            : 'Tap the person you think it is.'));
+            : 'Tap the person you think it is.'),
+      ...earlierBlock);
   }
 
   function pointsPanel(S) {
@@ -657,6 +690,8 @@
   function profileForm() {
     const wrap = el('div', { class: 'wrap stack' });
     const inputs = [];
+    const counter = el('strong');
+    const count = () => { const n = inputs.filter(i => i && i.value.trim()).length; counter.textContent = n >= MIN_ANSWERS ? `${n} answered` : `${n} of ${MIN_ANSWERS} needed`; };
     const nameIn = el('input', { type: 'text', maxlength: String(MAX_NAME), autocomplete: 'off', placeholder: 'How your team knows you', value: me.n, id: 'name' });
     const form = el('form', { on: { submit: e => { e.preventDefault(); submitProfile(nameIn, inputs); } } },
       el('div', { class: 'field' }, el('label', { for: 'name' }, 'Your name'), nameIn),
@@ -667,16 +702,19 @@
           inputs[i] = inp;
           const sync = () => { if (chips) for (const c of chips.children) c.classList.toggle('on', c.textContent === inp.value); };
           const chips = x.o ? el('div', { class: 'opts' }, ...x.o.map(o =>
-            el('button', { type: 'button', class: 'opt' + (inp.value === o ? ' on' : ''), on: { click: () => { inp.value = o; sync(); } } }, o))) : null;
+            el('button', { type: 'button', class: 'opt' + (inp.value === o ? ' on' : ''), on: { click: () => { inp.value = inp.value === o ? '' : o; sync(); count(); } } }, o))) : null;
           inp.addEventListener('input', sync);
           return el('div', { class: 'field' }, el('label', { for: 'q' + i }, x.q), chips, inp);
         }))),
-      el('div', { class: 'actions' },
-        el('button', { class: 'btn primary big', type: 'submit' }, me.ok ? 'Save and go back' : 'Put me on the board'),
-        me.ok ? el('button', { class: 'btn ghost', type: 'button', on: { click: () => { editing = false; render(); } } }, 'Cancel') : null),
-      el('p', { class: 'muted', id: 'formMsg' }));
+      el('div', { class: 'submitbar' },
+        el('div', { class: 'count' }, counter, el('span', { class: 'muted', id: 'formMsg', role: 'status' })),
+        el('div', { class: 'actions' },
+          me.ok ? el('button', { class: 'btn ghost', type: 'button', on: { click: () => { editing = false; render(); } } }, 'Cancel') : null,
+          el('button', { class: 'btn primary', type: 'submit' }, me.ok ? 'Save and go back' : 'Put me on the board'))));
+    form.addEventListener('input', count);
+    count();
 
-    wrap.append(
+    put(wrap, 
       el('p', { class: 'eyebrow' }, 'Your card'),
       el('h1', null, 'Answer without saying who you are'),
       el('p', { class: 'lead' }, 'Your Christmas comes out one clue at a time on the shared screen while the team flips down the people it can\'t be. Write so a colleague from another country gets it. Your name plus at least five answers is enough. Nothing is stored: close the page and it\'s gone.'),
@@ -711,7 +749,7 @@
     const wrap = el('div', { class: 'wrap wide stack' });
     app.append(wrap);
     if (!(S.host && S.host.presence.id === me.id)) {
-      wrap.append(el('div', { class: 'notice warn' }, 'Someone else has taken control of the screen. ',
+      put(wrap, el('div', { class: 'notice warn' }, 'Someone else has taken control of the screen. ',
         el('button', { class: 'link', on: { click: becomeHost } }, 'Take it back'), ' · ',
         el('button', { class: 'link', on: { click: leaveHost } }, 'Switch to player')));
       return;
@@ -720,7 +758,7 @@
 
     if (H.phase === 'lobby') {
       const ready = S.players;
-      wrap.append(el('div', { class: 'stage' },
+      put(wrap, el('div', { class: 'stage' },
         el('div', { class: 'stack' },
           el('p', { class: 'eyebrow' }, 'Shared screen'),
           el('h1', null, 'Get on the board'),
@@ -744,7 +782,7 @@
 
     if (H.phase === 'end') {
       const ranked = rankList(S);
-      wrap.append(
+      put(wrap, 
         el('p', { class: 'eyebrow' }, 'Game over'),
         el('h1', { style: 'font-size:clamp(34px,5vw,64px)' }, ranked[0] ? `${ranked[0].name} wins` : 'The end'),
         el('div', { class: 'stage' }, podium(S),
@@ -767,23 +805,23 @@
 
     if (H.phase === 'round') {
       const worth = ptsFor(H.k);
-      left.append(
+      put(left, 
         el('div', { class: 'actions', style: 'justify-content:space-between' }, el('h1', null, 'Who is it?'),
           el('span', { class: 'worth' }, `Clue ${Math.min(H.k, steps)} of ${steps} · worth ${worth} pt${worth === 1 ? '' : 's'}`)),
-        cluesBlock(S, H, false),
         el('div', { class: 'actions' },
           el('button', { class: 'btn ' + (allIn ? 'ghost' : 'accent') + ' big', disabled: !target || H.k >= steps, on: { click: () => setHost({ k: H.k + 1 }) } }, 'Next clue'),
           el('button', { class: 'btn ' + (allIn || H.k >= steps ? 'accent' : 'ghost') + ' big', on: { click: () => setHost({ phase: 'reveal' }) } }, 'Reveal'),
           !target ? el('button', { class: 'btn ghost', on: { click: next } }, 'Skip') : null,
-          allIn ? el('span', { class: 'muted' }, 'Everyone has locked in.') : null));
-      right.append(
+          allIn ? el('span', { class: 'muted' }, 'Everyone has locked in.') : null),
+        cluesBlock(S, H, false));
+      put(right, 
         el('p', { class: 'eyebrow' }, `${voted.length} of ${voters.length} locked in`),
         el('div', { class: 'board' }, ...S.players.map(p => tile(p.presence.id, p.presence.n, { badge: voted.includes(p) ? '✓' : null, badgeOk: true }))));
     } else {
       const votes = new Map();
       for (const p of voted) { const g = guessOf(p, r); if (!votes.has(g.id)) votes.set(g.id, []); votes.get(g.id).push({ name: p.presence.n, k: g.k }); }
       const hits = votes.get(targetId) || [];
-      left.append(
+      put(left, 
         el('h1', null, 'It was…'),
         el('div', { class: 'reveal-name' }, avatar(targetId, nameOf(S, targetId)), nameOf(S, targetId)),
         el('div', { class: 'actions' }, el('button', { class: 'btn accent big', on: { click: next } }, isLast ? 'Show the leaderboard' : 'Next mystery person')),
@@ -795,7 +833,7 @@
                 list.map(v => gid === targetId ? `${v.name} +${ptsFor(v.k)}` : v.name).join(', '))),
             voters.length > voted.length ? el('div', { class: 'muted' }, `No guess: ${voters.filter(p => !guessOf(p, r)).map(p => p.presence.n).join(', ')}`) : null)),
         target ? cluesBlock(S, H, true) : null);
-      right.append(
+      put(right, 
         el('p', { class: 'eyebrow' }, 'Votes received'),
         el('div', { class: 'board' }, ...S.players.map(p => {
           const id = p.presence.id, n = (votes.get(id) || []).length;
@@ -803,14 +841,14 @@
         })));
     }
 
-    right.append(
+    put(right, 
       el('div', { class: 'panel' },
         el('h3', null, 'Leaderboard', el('span', null, `after ${revealedCount(H)} round${revealedCount(H) === 1 ? '' : 's'}`)),
         el('div', { class: 'tally' }, ...rankList(S).slice(0, 8).map(scoreRow))),
       newcomers.length ? el('div', { class: 'notice' }, `${newcomers.length === 1 ? 'A new person has' : newcomers.length + ' new people have'} joined: ${newcomers.map(p => p.presence.n).join(', ')}. `,
         el('button', { class: 'link', on: { click: () => setHost({ order: [...H.order, ...shuffle(newcomers.map(p => p.presence.id))] }) } }, 'Add to the game')) : null,
       hostFooter());
-    wrap.append(el('div', { class: 'stage' }, left, right));
+    put(wrap, el('div', { class: 'stage' }, left, right));
   }
 
   // Office mode: for teammates on locked-down office networks. The host pastes a GitHub token once.
@@ -904,7 +942,7 @@
     const t0 = performance.now();
     (function frame(t) {
       ctx.clearRect(0, 0, c.width, c.height);
-      for (const p of parts) { p.x += p.vx; p.y += p.vy; p.r += .1; ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.r); ctx.fillStyle = p.col; ctx.fillRect(-p.s / 2, -p.s / 4, p.s, p.s / 2); ctx.restore(); }
+      for (const p of parts) { p.x += p.vx; p.y += p.vy; p.r += .1; ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.r); ctx.fillStyle = p.col; if (p.col === '#ffffff') { ctx.beginPath(); ctx.arc(0, 0, p.s / 3, 0, 7); ctx.fill(); } else ctx.fillRect(-p.s / 2, -p.s / 4, p.s, p.s / 2); ctx.restore(); }
       if (t - t0 < 2600) requestAnimationFrame(frame); else { c.hidden = true; ctx.clearRect(0, 0, c.width, c.height); }
     })(t0);
   }
