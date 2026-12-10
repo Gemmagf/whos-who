@@ -681,7 +681,7 @@
   }
 
   function lobbyBoard(S, small) {
-    const pending = S.all.filter(p => !p.presence.ok);
+    const pending = S.all.filter(p => !p.presence.ok && p.presence.id !== hostId(S));   // the device that only projects is not a player
     return el('div', { class: 'board' + (small ? ' small' : '') },
       ...S.players.map(p => tile(p.presence.id, p.presence.n)),
       ...pending.map(p => tile(p.presence.id, p.presence.n ? String(p.presence.n) : 'Filling in…', { pending: true })));
@@ -770,7 +770,9 @@
               el('li', null, 'A mystery teammate\'s Christmas comes out one clue at a time, like doors on an advent calendar.'),
               el('li', null, 'On your phone, flip down the people it can\'t be.'),
               el('li', null, `Lock in a guess when you dare: ${MAX_PTS} pts on the first clue, fewer with every clue. One shot only.`)),
-            el('p', { class: 'muted', style: 'margin:0' }, 'Whoever shares the screen runs the game and doesn\'t guess, but can still be on the board as a mystery person.')),
+            el('p', { class: 'muted', style: 'margin:0' }, me.ok
+              ? 'You filled in a card on this device, so you are on the board as a mystery person, but you can\'t guess from the shared screen.'
+              : 'Want to play too? Open this same link on your phone and fill in your card there. This screen only runs the game.')),
           el('div', { class: 'actions' },
             el('button', { class: 'btn accent big', disabled: ready.length < MIN_PLAYERS, on: { click: () => startRound(S, shuffle(ready.map(p => p.presence.id)), 0) } }, 'Start the game'),
             ready.length < MIN_PLAYERS ? el('span', { class: 'muted' }, `At least ${MIN_PLAYERS} people on the board are needed`) : null)),
