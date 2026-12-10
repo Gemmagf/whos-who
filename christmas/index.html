@@ -304,6 +304,9 @@
   .topbar { border-bottom: none; }
   .tile { padding-top: 22px; }
   .tile::before { content: ""; position: absolute; top: 7px; left: 50%; width: 8px; height: 8px; margin-left: -4px; border-radius: 50%; background: var(--board); box-shadow: inset 0 1px 1px rgba(0,0,0,.35); }
+  .hostbar { border: 2px solid var(--accent); border-radius: 14px; padding: 12px 14px; display: grid; gap: 10px; background: var(--surface); }
+  .hostbar-head { display: flex; flex-wrap: wrap; gap: 4px 12px; justify-content: space-between; align-items: baseline; }
+  .hostbar .btn { padding: 11px 18px; }
   canvas#confetti { position: fixed; inset: 0; pointer-events: none; width: 100%; height: 100%; }
 
   @media (prefers-reduced-motion: reduce) {
@@ -411,7 +414,9 @@
 
   let room = null;
   let editing = !me.ok;
-  let hostView = !!me.h;
+  let screenView = !!ss.get(K('scr'));   // this device is the big screen
+  me.scr = screenView ? true : null;
+  let lastHost = null;                   // whoever ran the game last, kept through a short absence
   let lastRevealKey = null;
   let mode = 'flip';            // player board mode: 'flip' tiles down, or 'guess'
   let pick = null;              // tile selected in guess mode
@@ -443,17 +448,21 @@
       const prev = byId.get(id);
       if (!prev || p.sameTab || (!prev.sameTab && p.updatedAt >= prev.updatedAt)) byId.set(id, p);
     }
-    if (!byId.has(me.id)) byId.set(me.id, { peer: 'me', sameTab: true, presence: { id: me.id, n: me.n, a: me.a, ok: me.ok, g: me.g, h: me.h }, updatedAt: Date.now() });
+    if (!byId.has(me.id)) byId.set(me.id, { peer: 'me', sameTab: true, presence: { id: me.id, n: me.n, a: me.a, ok: me.ok, g: me.g, h: me.h, scr: me.scr }, updatedAt: Date.now() });
+    let host = null;
+    for (const p of byId.values()) {
+      const h = p.presence.h;
+      if (h && typeof h === 'object' && typeof h.since === 'number' && (!host || h.since > host.presence.h.since)) host = p;
+    }
+    // If whoever runs the game drops off (a phone that dimmed or lost signal), keep the round on screen for three
+    // minutes so nobody is thrown back to the lobby. Not when they are still here and simply stopped running it.
+    if (host) lastHost = { peer: host, at: Date.now() };
+    else if (lastHost && Date.now() - lastHost.at < 180000 && !byId.has(lastHost.peer.presence.id)) { host = lastHost.peer; byId.set(host.presence.id, host); }
     const all = [...byId.values()];
     assignColors(byId.keys());
     const players = all
       .filter(p => p.presence.ok === true && typeof p.presence.n === 'string' && p.presence.n.trim())
       .sort((x, y) => String(x.presence.n).localeCompare(String(y.presence.n), 'en'));
-    let host = null;
-    for (const p of all) {
-      const h = p.presence.h;
-      if (h && typeof h === 'object' && typeof h.since === 'number' && (!host || h.since > host.presence.h.since)) host = p;
-    }
     return { all, byId, players, host, H: host ? host.presence.h : null };
   }
 
@@ -478,8 +487,7 @@
   const initialOf = n => (String(n).trim()[0] || '?').toUpperCase();
   const guessOf = (p, r) => { const v = p.presence.g && p.presence.g[String(r)]; return Array.isArray(v) && typeof v[0] === 'string' ? { id: v[0], k: Number(v[1]) || 99 } : null; };
   const roundKey = H => `${H.since}:${H.round}`;
-  const hostId = S => (S.host ? S.host.presence.id : null);
-  const votersOf = (S, targetId) => S.players.filter(p => p.presence.id !== targetId && p.presence.id !== hostId(S));
+  const votersOf = (S, targetId) => S.players.filter(p => p.presence.id !== targetId && !p.presence.scr);
 
   function revealedCount(H) {
     if (!H || !Array.isArray(H.order)) return 0;
@@ -572,11 +580,14 @@
   // ---------- render ----------
   function render() {
     // never rebuild the form under someone who is typing in it
-    if (!hostView && editing && $('#app form')) { renderDiag(); return; }
-    const S = snapshot();
+    if (!screenView && editing && $('#app form')) { renderDiag(); return; }
+    let S = snapshot();
+    // someone else took over running the game: let go of my copy of it
+    if (me.h && S.H && !iAmHost(S)) { me.h = null; persist(); if (room) room.presence({ id: me.id, h: null }); S = snapshot(); }
+    keepAwake();
     const app = $('#app');
     app.replaceChildren();
-    if (hostView) renderHost(S, app); else renderPlayer(S, app);
+    if (screenView) renderHost(S, app); else renderPlayer(S, app);
     renderDiag();
   }
 
@@ -588,17 +599,25 @@
     app.append(wrap);
 
     if (!H || H.phase === 'lobby') {
-      put(wrap, 
+      const mine = iAmHost(S);
+      put(wrap,
         el('p', { class: 'eyebrow' }, 'Card submitted'),
         el('h1', null, 'You\'re on the board'),
-        el('p', { class: 'lead' }, H ? 'The person sharing their screen will start once everyone is in.' : 'Nobody has taken the shared screen yet. The game starts when someone picks "I\'m sharing the screen".'),
+        el('p', { class: 'lead' }, mine ? 'You run the game from this phone, and you play like everyone else. Start when the whole team is on the board.'
+          : H ? 'Whoever runs the game will start once everyone is in.'
+          : 'Nobody is running the game yet. One of you takes it: tap "Run the game from this phone". You still play like everyone else.'),
+        hostPanel(S),
+        !H ? el('div', { class: 'actions' }, el('button', { class: 'btn accent big', on: { click: runGame } }, 'Run the game from this phone')) : null,
         lobbyBoard(S, true),
+        mine ? officePanel() : null,
         shareBox(),
         el('div', { class: 'actions' },
           el('button', { class: 'btn ghost', on: { click: () => { editing = true; render(); } } }, 'Edit my card'),
-          el('button', { class: 'link', on: { click: becomeHost } }, 'I\'m sharing the screen')));
+          mine ? el('button', { class: 'link', on: { click: stopRunning } }, 'Stop running the game') : null,
+          el('button', { class: 'link', on: { click: openScreen } }, 'Use this device as the big screen')));
       return;
     }
+    put(wrap, hostPanel(S));
     if (room && room.resumeOffice && !H.wiped) room.resumeOffice();
     if (H.phase === 'end') {
       if (H.wiped && room && room.leaveOffice) room.leaveOffice();
@@ -681,7 +700,7 @@
   }
 
   function lobbyBoard(S, small) {
-    const pending = S.all.filter(p => !p.presence.ok && p.presence.id !== hostId(S));   // the device that only projects is not a player
+    const pending = S.all.filter(p => !p.presence.ok && !p.presence.scr);   // a device that only shows the big screen is not a player
     return el('div', { class: 'board' + (small ? ' small' : '') },
       ...S.players.map(p => tile(p.presence.id, p.presence.n)),
       ...pending.map(p => tile(p.presence.id, p.presence.n ? String(p.presence.n) : 'Filling in…', { pending: true })));
@@ -719,7 +738,7 @@
       el('h1', null, 'Answer without saying who you are'),
       el('p', { class: 'lead' }, 'Your Christmas comes out one clue at a time on the shared screen while the team flips down the people it can\'t be. Write so a colleague from another country gets it. Your name plus at least five answers is enough. Nothing is stored: close the page and it\'s gone.'),
       form,
-      el('div', { class: 'actions' }, el('button', { class: 'link', on: { click: becomeHost } }, 'I\'m sharing the screen')));
+      el('div', { class: 'actions' }, el('button', { class: 'link', on: { click: openScreen } }, 'Use this device as the big screen instead')));
     return wrap;
   }
   function submitProfile(nameIn, inputs) {
@@ -733,37 +752,117 @@
     setMe({ n, a, ok: true });
   }
 
-  // ===== HOST (shared screen) =====
-  function becomeHost() {
+  // ===== RUNNING THE GAME, AND THE BIG SCREEN =====
+  // Two separate things. Whoever "runs the game" holds the game state and presses the buttons; they can do it from
+  // their phone and play like everyone else. The "big screen" is only a display for a shared screen or a TV: it shows
+  // the round and takes no guesses. One device can be both (a laptop that projects and runs the game).
+  const iAmHost = S => !!(S.host && S.host.presence.id === me.id);
+  const freshGame = () => ({ phase: 'lobby', round: 0, order: [], k: 1, co: [], since: Date.now() });
+  function runGame() {
     const S = snapshot();
-    if (S.H && S.host.presence.id !== me.id && !confirm('Someone is already running the game on their screen. Take over? The game in progress will be lost.')) return;
-    hostView = true; editing = false;
-    setMe({ h: { phase: 'lobby', round: 0, order: [], k: 1, co: [], since: Date.now() } });
+    if (S.H && !iAmHost(S) && !confirm('Someone is already running the game. Take over? The game in progress will be lost.')) return;
+    setMe({ h: freshGame() });
+  }
+  function stopRunning() {
+    if (confirm('Stop running the game? The game in progress will be lost, and someone else can take over.')) setMe({ h: null });
+  }
+  function openScreen() {
+    screenView = true; editing = false; ss.set(K('scr'), true);
+    setMe(snapshot().H ? { scr: true } : { scr: true, h: freshGame() });       // it also runs the game if nobody does yet
+  }
+  function closeScreen() {
+    if (me.h && !confirm('Close the big screen? This device is running the game, so the game in progress will be lost.')) return;
+    screenView = false; ss.del(K('scr')); editing = !me.ok;
+    setMe({ scr: null, h: null });
   }
   function setHost(patch) { setMe({ h: { ...me.h, ...patch } }); }
-  function leaveHost() { hostView = false; editing = !me.ok; setMe({ h: null }); }
   function shuffle(arr) { const a = arr.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
   function startRound(S, order, round) { setHost({ phase: 'round', order, round, k: 1, co: stepsFor(S, order[round]) }); }
+
+  // keep a phone awake while it runs the game, so the round does not stall when the screen dims
+  let wake = null, wakeBusy = false;
+  async function keepAwake() {
+    if (wakeBusy || !navigator.wakeLock) return;
+    wakeBusy = true;
+    try {
+      if (me.h && !wake && document.visibilityState === 'visible') { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); }
+      else if (!me.h && wake) await wake.release();
+    } catch {}
+    wakeBusy = false;
+  }
+  document.addEventListener('visibilitychange', keepAwake);
+
+  // the buttons of whoever runs the game, for the current phase: used on the big screen and on their phone
+  function hostControls(S, big) {
+    const H = S.H, size = big ? ' big' : '';
+    if (H.phase === 'lobby') {
+      const ready = S.players;
+      return el('div', { class: 'actions' },
+        el('button', { class: 'btn accent' + size, disabled: ready.length < MIN_PLAYERS, on: { click: () => startRound(S, shuffle(ready.map(p => p.presence.id)), 0) } }, 'Start the game'),
+        ready.length < MIN_PLAYERS ? el('span', { class: 'muted' }, `At least ${MIN_PLAYERS} people on the board are needed`) : null);
+    }
+    if (H.phase === 'end') return el('div', { class: 'actions' },
+      room && room.office && room.office().on ? el('button', { class: 'btn primary', disabled: wipeState !== 'idle', on: { click: async () => { wipeState = 'busy'; setHost({ wiped: true }); await new Promise(r => setTimeout(r, 5000)); await room.wipe(); wipeState = 'done'; render(); } } }, wipeState === 'idle' ? 'End game and wipe office-mode messages' : wipeState === 'busy' ? 'Wiping…' : 'Office-mode messages wiped') : null,
+      el('button', { class: 'btn ghost', on: { click: () => { wipeState = 'idle'; room && room.resumeOffice && room.resumeOffice(); setHost({ phase: 'lobby', round: 0, order: [], k: 1, co: [], wiped: false }); } } }, 'New game'));
+    const r = H.round, targetId = H.order[r], target = S.byId.get(targetId);
+    const voters = votersOf(S, targetId), voted = voters.filter(p => guessOf(p, r));
+    const steps = Array.isArray(H.co) ? H.co.length : 0, allIn = voters.length > 0 && voted.length === voters.length;
+    if (H.phase === 'round') return el('div', { class: 'actions' },
+      el('button', { class: 'btn ' + (allIn ? 'ghost' : 'accent') + size, disabled: !target || H.k >= steps, on: { click: () => setHost({ k: H.k + 1 }) } }, 'Next clue'),
+      el('button', { class: 'btn ' + (allIn || H.k >= steps ? 'accent' : 'ghost') + size, on: { click: () => setHost({ phase: 'reveal' }) } }, 'Reveal'),
+      !target ? el('button', { class: 'btn ghost', on: { click: next } }, 'Skip') : null,
+      allIn ? el('span', { class: 'muted' }, 'Everyone has locked in.') : null);
+    return el('div', { class: 'actions' }, el('button', { class: 'btn accent' + size, on: { click: next } }, r >= H.order.length - 1 ? 'Show the leaderboard' : 'Next mystery person'));
+  }
+  function newcomersNotice(S) {
+    const H = S.H;
+    if (!H || (H.phase !== 'round' && H.phase !== 'reveal')) return null;
+    const nc = S.players.filter(p => !H.order.includes(p.presence.id));
+    return nc.length ? el('div', { class: 'notice' }, `${nc.length === 1 ? 'A new person has' : nc.length + ' new people have'} joined: ${nc.map(p => p.presence.n).join(', ')}. `,
+      el('button', { class: 'link', on: { click: () => setHost({ order: [...H.order, ...shuffle(nc.map(p => p.presence.id))] }) } }, 'Add to the game')) : null;
+  }
+  // on a phone: the panel of whoever runs the game, shown above their own player view
+  function hostPanel(S) {
+    if (!iAmHost(S)) return null;
+    const H = S.H;
+    let note = null;
+    if (H.phase === 'round') {
+      const voters = votersOf(S, H.order[H.round]), voted = voters.filter(p => guessOf(p, H.round)), steps = Array.isArray(H.co) ? H.co.length : 0;
+      note = `Clue ${Math.min(H.k, steps)} of ${steps} · ${voted.length} of ${voters.length} locked in`;
+    }
+    return el('div', { class: 'hostbar' },
+      el('div', { class: 'hostbar-head' }, el('span', { class: 'eyebrow' }, 'You run the game'), note ? el('span', { class: 'muted' }, note) : null),
+      hostControls(S, false),
+      newcomersNotice(S));
+  }
 
   function renderHost(S, app) {
     const wrap = el('div', { class: 'wrap wide stack' });
     app.append(wrap);
-    if (!(S.host && S.host.presence.id === me.id)) {
-      put(wrap, el('div', { class: 'notice warn' }, 'Someone else has taken control of the screen. ',
-        el('button', { class: 'link', on: { click: becomeHost } }, 'Take it back'), ' · ',
-        el('button', { class: 'link', on: { click: leaveHost } }, 'Switch to player')));
+    const H = S.H, ctl = iAmHost(S);
+
+    if (!H) {
+      put(wrap, el('div', { class: 'stage' },
+        el('div', { class: 'stack' },
+          el('p', { class: 'eyebrow' }, 'Big screen'),
+          el('h1', null, 'Waiting for someone to run the game'),
+          el('p', { class: 'lead' }, 'Anyone can run it from their phone: after putting themselves on the board, they tap "Run the game from this phone". Or run it from here.'),
+          el('div', { class: 'actions' }, el('button', { class: 'btn accent big', on: { click: runGame } }, 'Run the game from this screen')),
+          shareBox()),
+        el('div', { class: 'stack' },
+          el('p', { class: 'eyebrow' }, `${S.players.length} on the board`),
+          lobbyBoard(S, false), hostFooter(S))));
       return;
     }
-    const H = me.h;
 
     if (H.phase === 'lobby') {
       const ready = S.players;
       put(wrap, el('div', { class: 'stage' },
         el('div', { class: 'stack' },
-          el('p', { class: 'eyebrow' }, 'Shared screen'),
+          el('p', { class: 'eyebrow' }, 'Big screen'),
           el('h1', null, 'Get on the board'),
-          el('p', { class: 'lead' }, 'Send this link to the team. Everyone opens it on their own device, answers the questions and taps "Put me on the board". Once everybody is up, we start.'),
-          officePanel(),
+          el('p', { class: 'lead' }, 'Send this link to the team. Everyone opens it on their own phone, answers the questions and taps "Put me on the board". Once everybody is up, we start.'),
+          ctl ? officePanel() : null,
           shareBox(),
           el('div', { class: 'panel' }, el('h3', null, 'How it works'),
             el('ol', { style: 'margin:0;padding-left:20px;color:var(--ink-2)' },
@@ -771,62 +870,52 @@
               el('li', null, 'On your phone, flip down the people it can\'t be.'),
               el('li', null, `Lock in a guess when you dare: ${MAX_PTS} pts on the first clue, fewer with every clue. One shot only.`)),
             el('p', { class: 'muted', style: 'margin:0' }, me.ok
-              ? 'You filled in a card on this device, so you are on the board as a mystery person, but you can\'t guess from the shared screen.'
-              : 'Want to play too? Open this same link on your phone and fill in your card there. This screen only runs the game.')),
-          el('div', { class: 'actions' },
-            el('button', { class: 'btn accent big', disabled: ready.length < MIN_PLAYERS, on: { click: () => startRound(S, shuffle(ready.map(p => p.presence.id)), 0) } }, 'Start the game'),
-            ready.length < MIN_PLAYERS ? el('span', { class: 'muted' }, `At least ${MIN_PLAYERS} people on the board are needed`) : null)),
+              ? 'You filled in a card on this device, so you are on the board as a mystery person, but nobody guesses from the big screen.'
+              : ctl ? 'Want to play too? Open this same link on your phone and fill in your card there. You can even run the game from the phone and keep this as the big screen.'
+              : 'This is the big screen. Everyone plays from their own phone, including whoever runs the game.')),
+          ctl ? hostControls(S, true) : el('p', { class: 'muted', style: 'margin:0' }, 'Whoever runs the game starts it from their phone.')),
         el('div', { class: 'stack' },
           el('p', { class: 'eyebrow' }, `${ready.length} on the board`),
-          lobbyBoard(S, false), hostFooter())));
+          lobbyBoard(S, false), hostFooter(S))));
       return;
     }
 
     if (H.phase === 'end') {
       const ranked = rankList(S);
-      put(wrap, 
+      put(wrap,
         el('p', { class: 'eyebrow' }, 'Game over'),
         el('h1', { style: 'font-size:clamp(34px,5vw,64px)' }, ranked[0] ? `${ranked[0].name} wins` : 'The end'),
         el('div', { class: 'stage' }, podium(S),
-          el('div', { class: 'stack' }, mysteryPanel(S),
-            room && room.office && room.office().on ? el('button', { class: 'btn primary', disabled: wipeState !== 'idle', on: { click: async () => { wipeState = 'busy'; setHost({ wiped: true }); await new Promise(r => setTimeout(r, 5000)); await room.wipe(); wipeState = 'done'; render(); } } }, wipeState === 'idle' ? 'End game and wipe office-mode messages' : wipeState === 'busy' ? 'Wiping…' : 'Office-mode messages wiped') : null,
-            hostFooter(el('button', { class: 'btn ghost', on: { click: () => { wipeState = 'idle'; room && room.resumeOffice && room.resumeOffice(); setHost({ phase: 'lobby', round: 0, order: [], k: 1, co: [], wiped: false }); } } }, 'New game')))));
+          el('div', { class: 'stack' }, mysteryPanel(S), ctl ? hostControls(S, true) : null, hostFooter(S))));
       return;
     }
 
     const r = H.round, targetId = H.order[r], target = S.byId.get(targetId);
     const voters = votersOf(S, targetId);
     const voted = voters.filter(p => guessOf(p, r));
-    const newcomers = S.players.filter(p => !H.order.includes(p.presence.id));
-    const isLast = r >= H.order.length - 1;
     const steps = Array.isArray(H.co) ? H.co.length : 0;
-    const allIn = voters.length > 0 && voted.length === voters.length;
 
     const left = el('div', { class: 'stack' }, el('p', { class: 'eyebrow' }, `Round ${r + 1} of ${H.order.length}`));
     const right = el('div', { class: 'stack' });
 
     if (H.phase === 'round') {
       const worth = ptsFor(H.k);
-      put(left, 
+      put(left,
         el('div', { class: 'actions', style: 'justify-content:space-between' }, el('h1', null, 'Who is it?'),
           el('span', { class: 'worth' }, `Clue ${Math.min(H.k, steps)} of ${steps} · worth ${worth} pt${worth === 1 ? '' : 's'}`)),
-        el('div', { class: 'actions' },
-          el('button', { class: 'btn ' + (allIn ? 'ghost' : 'accent') + ' big', disabled: !target || H.k >= steps, on: { click: () => setHost({ k: H.k + 1 }) } }, 'Next clue'),
-          el('button', { class: 'btn ' + (allIn || H.k >= steps ? 'accent' : 'ghost') + ' big', on: { click: () => setHost({ phase: 'reveal' }) } }, 'Reveal'),
-          !target ? el('button', { class: 'btn ghost', on: { click: next } }, 'Skip') : null,
-          allIn ? el('span', { class: 'muted' }, 'Everyone has locked in.') : null),
+        ctl ? hostControls(S, true) : null,
         cluesBlock(S, H, false));
-      put(right, 
+      put(right,
         el('p', { class: 'eyebrow' }, `${voted.length} of ${voters.length} locked in`),
         el('div', { class: 'board' }, ...S.players.map(p => tile(p.presence.id, p.presence.n, { badge: voted.includes(p) ? '✓' : null, badgeOk: true }))));
     } else {
       const votes = new Map();
       for (const p of voted) { const g = guessOf(p, r); if (!votes.has(g.id)) votes.set(g.id, []); votes.get(g.id).push({ name: p.presence.n, k: g.k }); }
       const hits = votes.get(targetId) || [];
-      put(left, 
+      put(left,
         el('h1', null, 'It was…'),
         el('div', { class: 'reveal-name' }, avatar(targetId, nameOf(S, targetId)), nameOf(S, targetId)),
-        el('div', { class: 'actions' }, el('button', { class: 'btn accent big', on: { click: next } }, isLast ? 'Show the leaderboard' : 'Next mystery person')),
+        ctl ? hostControls(S, true) : null,
         el('div', { class: 'panel' },
           el('h3', null, 'Who said what', el('span', null, `${hits.length} correct of ${voters.length}`)),
           el('div', { class: 'said' },
@@ -835,7 +924,7 @@
                 list.map(v => gid === targetId ? `${v.name} +${ptsFor(v.k)}` : v.name).join(', '))),
             voters.length > voted.length ? el('div', { class: 'muted' }, `No guess: ${voters.filter(p => !guessOf(p, r)).map(p => p.presence.n).join(', ')}`) : null)),
         target ? cluesBlock(S, H, true) : null);
-      put(right, 
+      put(right,
         el('p', { class: 'eyebrow' }, 'Votes received'),
         el('div', { class: 'board' }, ...S.players.map(p => {
           const id = p.presence.id, n = (votes.get(id) || []).length;
@@ -843,13 +932,12 @@
         })));
     }
 
-    put(right, 
+    put(right,
       el('div', { class: 'panel' },
         el('h3', null, 'Leaderboard', el('span', null, `after ${revealedCount(H)} round${revealedCount(H) === 1 ? '' : 's'}`)),
         el('div', { class: 'tally' }, ...rankList(S).slice(0, 8).map(scoreRow))),
-      newcomers.length ? el('div', { class: 'notice' }, `${newcomers.length === 1 ? 'A new person has' : newcomers.length + ' new people have'} joined: ${newcomers.map(p => p.presence.n).join(', ')}. `,
-        el('button', { class: 'link', on: { click: () => setHost({ order: [...H.order, ...shuffle(newcomers.map(p => p.presence.id))] }) } }, 'Add to the game')) : null,
-      hostFooter());
+      ctl ? newcomersNotice(S) : null,
+      hostFooter(S));
     put(wrap, el('div', { class: 'stage' }, left, right));
   }
 
@@ -893,9 +981,10 @@
       el('p', { class: 'muted', style: 'margin:0' }, 'Link not working for someone? They can open ', el('strong', null, location.host + location.pathname), ' and type the room code ', el('strong', { class: 'roomcode' }, prettyCode(CODE)), '.'));
   }
 
-  function hostFooter(...extra) {
-    return el('div', { class: 'actions', style: 'justify-content:flex-end' }, ...extra,
-      el('button', { class: 'link', on: { click: () => { if (confirm('Stop sharing the screen? The game in progress will be lost.')) leaveHost(); } } }, 'Stop sharing'));
+  function hostFooter(S) {
+    return el('div', { class: 'actions', style: 'justify-content:flex-end' },
+      S.H && !iAmHost(S) ? el('button', { class: 'link', on: { click: runGame } }, 'Run the game from this screen') : null,
+      el('button', { class: 'link', on: { click: closeScreen } }, 'Close the big screen'));
   }
   function next() {
     const H = me.h;
@@ -905,7 +994,7 @@
 
   function rankList(S) {
     const sc = scores(S);
-    return S.players.filter(p => p.presence.id !== hostId(S)).map(p => ({ id: p.presence.id, name: p.presence.n, pts: sc.get(p.presence.id) || 0 }))
+    return S.players.filter(p => !p.presence.scr).map(p => ({ id: p.presence.id, name: p.presence.n, pts: sc.get(p.presence.id) || 0 }))
       .sort((x, y) => y.pts - x.pts || x.name.localeCompare(y.name, 'en'));
   }
   function scoreRow(r) {
@@ -920,7 +1009,7 @@
         el('div', { class: 'pts' }, `${r.pts} pt${r.pts === 1 ? '' : 's'}`))));
   }
   function mysteryPanel(S) {
-    const H = me.h, n = revealedCount(H), stats = [];
+    const H = S.H, n = revealedCount(H), stats = [];
     for (let r = 0; r < n; r++) {
       const t = H.order[r];
       const voters = votersOf(S, t);
@@ -955,7 +1044,7 @@
     if (key === lastRevealKey) return;
     lastRevealKey = key;
     const g = guessOf({ presence: me }, H.round);
-    if (hostView || (g && g.id === H.order[H.round])) confetti();
+    if (screenView || (g && g.id === H.order[H.round])) confetti();
   }
 
   // ---------- live room over a public relay ----------
@@ -1200,8 +1289,8 @@
       regenCount++;
       me.id = rand();
       ss.set(K('id'), me.id);
-      hostView = false;
-      setMe({ n: me.n, a: me.a, ok: me.ok, g: {}, h: null });
+      screenView = false; ss.del(K('scr'));
+      setMe({ n: me.n, a: me.a, ok: me.ok, g: {}, h: null, scr: null });
     }, 2500 + Math.random() * 2500);
   }
 
@@ -1270,7 +1359,7 @@
         const o = room.office(), live = room.liveState();
         setStatus(false,
           o.on ? `Office mode can't connect: ${o.err || 'still trying'}. Click here for details.`
-          : live === 'blocked' || live === 'loading' ? (hostView ? 'This network blocks live sync. Turn on office mode below, or host from another network.' : 'This network blocks live sync, and this link has no office-mode key. Ask the host to turn on office mode and send you the new link.')
+          : live === 'blocked' || live === 'loading' ? (me.h ? 'This network blocks live sync. Turn on office mode, or run the game from another network.' : 'This network blocks live sync, and this link has no office-mode key. Ask the host to turn on office mode and send you the new link.')
           : 'Can\'t reach the live sync. Try another network, or turn off the VPN.');
       };
       if (!on) { offlineT = setTimeout(explain, 15000); setTimeout(explain, 32000); }
@@ -1282,7 +1371,7 @@
       maybeConfetti(S);
       render();
     });
-    await room.presence({ id: me.id, n: me.n, a: me.a, ok: me.ok, g: me.g, h: me.h });
+    await room.presence({ id: me.id, n: me.n, a: me.a, ok: me.ok, g: me.g, h: me.h, scr: me.scr });
     officeT = await room.officeParam();
     render();
   })();
