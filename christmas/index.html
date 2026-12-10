@@ -170,7 +170,7 @@
     font-family: "Bricolage Grotesque", sans-serif; font-weight: 800; font-size: 13px; color: #14161c; flex: none;
   }
 
-  /* ---- the board: flip-down tiles, like the tabletop game ---- */
+  /* ---- the board: one tile per person; at the reveal every tile drops except the mystery person ---- */
   .board {
     display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 12px;
     padding: 16px; border-radius: 18px;
@@ -418,9 +418,7 @@
   me.scr = screenView ? true : null;
   let lastHost = null;                   // whoever ran the game last, kept through a short absence
   let lastRevealKey = null;
-  let mode = 'flip';            // player board mode: 'flip' tiles down, or 'guess'
-  let pick = null;              // tile selected in guess mode
-  const flips = new Map();      // roundKey -> Set of ids flipped down (local only)
+  let pick = null, pickRound = null, changing = false;   // the person tapped this round, before Submit
 
   function persist() {
     ss.set(K('me'), { n: me.n, a: me.a, ok: me.ok, g: me.g });
@@ -640,56 +638,52 @@
       const ok = myGuess && myGuess.id === targetId;
       put(wrap, eyebrow,
         el('div', { class: 'result-banner ' + (myGuess ? (ok ? 'good' : 'bad') : 'neutral') },
-          myGuess ? (ok ? `Correct! +${ptsFor(myGuess.k)} pt${ptsFor(myGuess.k) === 1 ? '' : 's'}` : 'Not this time…') : 'You didn\'t lock in a guess'),
+          myGuess ? (ok ? `Correct! +${ptsFor(myGuess.k)} pt${ptsFor(myGuess.k) === 1 ? '' : 's'}` : 'Not this time…') : 'You didn\'t submit an answer'),
         el('p', { class: 'lead' }, 'It was ', el('strong', null, nameOf(S, targetId)), myGuess && !ok ? `. You said ${nameOf(S, myGuess.id)}.` : '.'),
         pointsPanel(S));
       return;
     }
 
-    // guessing phase
+    // guessing phase: tap a person, press Submit. The answer can be changed until the reveal.
     const key = roundKey(H);
-    if (!flips.has(key)) { flips.clear(); flips.set(key, new Set()); pick = null; mode = 'flip'; }
-    const down = flips.get(key);
+    if (pickRound !== key) { pickRound = key; pick = null; changing = false; }
     const others = S.players.filter(p => p.presence.id !== me.id);
+    if (pick && !others.some(p => p.presence.id === pick)) pick = null;
     const worth = ptsFor(H.k || 1);
+    const pl = n => `${n} pt${n === 1 ? '' : 's'}`;
 
     put(wrap, eyebrow, el('h1', null, 'Who is it?'), cluesBlock(S, H, false, 'latest'));
     const earlier = cluesBlock(S, H, false, 'earlier');
     const earlierBlock = earlier ? [el('p', { class: 'eyebrow', style: 'margin-top:8px' }, 'Earlier clues'), earlier] : [];
 
-    if (myGuess) {
-      put(wrap, 
-        el('div', { class: 'result-banner neutral' }, `Locked in: ${nameOf(S, myGuess.id)}`),
-        el('p', { class: 'muted' }, `If you're right, that's ${ptsFor(myGuess.k)} pts. Watch the shared screen for the reveal.`),
-        el('div', { class: 'board small' }, ...others.map(p => tile(p.presence.id, p.presence.n, { down: p.presence.id !== myGuess.id, hit: p.presence.id === myGuess.id }))),
+    if (myGuess && !changing) {
+      put(wrap,
+        el('div', { class: 'result-banner neutral' }, `Your answer: ${nameOf(S, myGuess.id)}`),
+        el('p', { class: 'muted', style: 'margin:0' }, `Submitted. Worth ${pl(ptsFor(myGuess.k))} if you're right. The answer comes once everyone has submitted.`),
+        el('div', { class: 'actions' }, el('button', { class: 'btn ghost', on: { click: () => { changing = true; pick = myGuess.id; render(); } } }, 'Change my answer')),
         ...earlierBlock);
       return;
     }
 
-    put(wrap, 
+    // keeping the same person after "Change my answer" keeps the points of the first time
+    const submit = () => {
+      const k = myGuess && myGuess.id === pick ? myGuess.k : (H.k || 1);
+      changing = false;
+      setMe({ g: { ...me.g, [String(r)]: [pick, k] } });
+    };
+    put(wrap,
       el('div', { class: 'actions', style: 'justify-content:space-between' },
-        el('div', { class: 'seg', role: 'group', 'aria-label': 'Board mode' },
-          el('button', { type: 'button', class: mode === 'flip' ? 'on' : '', on: { click: () => { mode = 'flip'; pick = null; render(); } } }, 'Flip down'),
-          el('button', { type: 'button', class: mode === 'guess' ? 'on' : '', on: { click: () => { mode = 'guess'; render(); } } }, 'Guess')),
-        el('span', { class: 'worth' }, `Worth ${worth} pt${worth === 1 ? '' : 's'} now`)),
+        el('p', { class: 'muted', style: 'margin:0' }, 'Tap who you think it is.'),
+        el('span', { class: 'worth' }, `Worth ${pl(worth)} now`)),
       el('div', { class: 'board small' }, ...others.map(p => {
         const id = p.presence.id;
-        return tile(id, p.presence.n, {
-          down: down.has(id), sel: mode === 'guess' && pick === id,
-          onClick: () => {
-            if (mode === 'flip') { down.has(id) ? down.delete(id) : down.add(id); if (pick === id) pick = null; }
-            else { pick = pick === id ? null : id; down.delete(id); }
-            render();
-          },
-        });
+        return tile(id, p.presence.n, { sel: pick === id, onClick: () => { pick = pick === id ? null : id; render(); } });
       })),
-      mode === 'guess' && pick
-        ? el('div', { class: 'lockbar' },
-            el('span', null, 'One shot per round. No take-backs.'),
-            el('button', { class: 'btn accent', on: { click: () => setMe({ g: { ...me.g, [String(r)]: [pick, H.k || 1] } }) } }, `Lock in ${nameOf(S, pick)} for ${worth} pt${worth === 1 ? '' : 's'}`))
-        : el('p', { class: 'muted' }, mode === 'flip'
-            ? `Tap to flip down the people it can't be. ${others.length - down.size} still standing. Guess early for more points, but you only get one shot.`
-            : 'Tap the person you think it is.'),
+      el('div', { class: 'lockbar' },
+        el('span', null, pick ? `You picked ${nameOf(S, pick)}.` : 'Pick a person, then submit.'),
+        el('div', { class: 'actions' },
+          changing ? el('button', { class: 'btn ghost', on: { click: () => { changing = false; render(); } } }, 'Cancel') : null,
+          el('button', { class: 'btn accent', disabled: !pick, on: { click: submit } }, pick ? `Submit ${nameOf(S, pick)}` : 'Submit'))),
       ...earlierBlock);
   }
 
@@ -736,7 +730,7 @@
     put(wrap, 
       el('p', { class: 'eyebrow' }, 'Your card'),
       el('h1', null, 'Answer without saying who you are'),
-      el('p', { class: 'lead' }, 'Your Christmas comes out one clue at a time on the shared screen while the team flips down the people it can\'t be. Write so a colleague from another country gets it. Your name plus at least five answers is enough. Nothing is stored: close the page and it\'s gone.'),
+      el('p', { class: 'lead' }, 'Your Christmas comes out one clue at a time on the shared screen while the team guesses who it is. Write so a colleague from another country gets it. Your name plus at least five answers is enough. Nothing is stored: close the page and it\'s gone.'),
       form,
       el('div', { class: 'actions' }, el('button', { class: 'link', on: { click: openScreen } }, 'Use this device as the big screen instead')));
     return wrap;
@@ -811,7 +805,7 @@
       el('button', { class: 'btn ' + (allIn ? 'ghost' : 'accent') + size, disabled: !target || H.k >= steps, on: { click: () => setHost({ k: H.k + 1 }) } }, 'Next clue'),
       el('button', { class: 'btn ' + (allIn || H.k >= steps ? 'accent' : 'ghost') + size, on: { click: () => setHost({ phase: 'reveal' }) } }, 'Reveal'),
       !target ? el('button', { class: 'btn ghost', on: { click: next } }, 'Skip') : null,
-      allIn ? el('span', { class: 'muted' }, 'Everyone has locked in.') : null);
+      allIn ? el('span', { class: 'muted' }, 'Everyone has submitted.') : null);
     return el('div', { class: 'actions' }, el('button', { class: 'btn accent' + size, on: { click: next } }, r >= H.order.length - 1 ? 'Show the leaderboard' : 'Next mystery person'));
   }
   function newcomersNotice(S) {
@@ -828,7 +822,7 @@
     let note = null;
     if (H.phase === 'round') {
       const voters = votersOf(S, H.order[H.round]), voted = voters.filter(p => guessOf(p, H.round)), steps = Array.isArray(H.co) ? H.co.length : 0;
-      note = `Clue ${Math.min(H.k, steps)} of ${steps} · ${voted.length} of ${voters.length} locked in`;
+      note = `Clue ${Math.min(H.k, steps)} of ${steps} · ${voted.length} of ${voters.length} submitted`;
     }
     return el('div', { class: 'hostbar' },
       el('div', { class: 'hostbar-head' }, el('span', { class: 'eyebrow' }, 'You run the game'), note ? el('span', { class: 'muted' }, note) : null),
@@ -867,8 +861,8 @@
           el('div', { class: 'panel' }, el('h3', null, 'How it works'),
             el('ol', { style: 'margin:0;padding-left:20px;color:var(--ink-2)' },
               el('li', null, 'A mystery teammate\'s Christmas comes out one clue at a time, like doors on an advent calendar.'),
-              el('li', null, 'On your phone, flip down the people it can\'t be.'),
-              el('li', null, `Lock in a guess when you dare: ${MAX_PTS} pts on the first clue, fewer with every clue. One shot only.`)),
+              el('li', null, 'On your phone, tap who you think it is and press Submit.'),
+              el('li', null, `Answer early for more points: ${MAX_PTS} pts on the first clue, one less with every clue. When everyone has submitted, the answer is revealed.`)),
             el('p', { class: 'muted', style: 'margin:0' }, me.ok
               ? 'You filled in a card on this device, so you are on the board as a mystery person, but nobody guesses from the big screen.'
               : ctl ? 'Want to play too? Open this same link on your phone and fill in your card there. You can even run the game from the phone and keep this as the big screen.'
@@ -906,7 +900,7 @@
         ctl ? hostControls(S, true) : null,
         cluesBlock(S, H, false));
       put(right,
-        el('p', { class: 'eyebrow' }, `${voted.length} of ${voters.length} locked in`),
+        el('p', { class: 'eyebrow' }, `${voted.length} of ${voters.length} submitted`),
         el('div', { class: 'board' }, ...S.players.map(p => tile(p.presence.id, p.presence.n, { badge: voted.includes(p) ? '✓' : null, badgeOk: true }))));
     } else {
       const votes = new Map();

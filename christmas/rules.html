@@ -122,15 +122,14 @@
     <h2>Each round</h2>
     <ol>
       <li><strong>A clue appears</strong> on the shared screen and on your phone. Either/or answers come first, the telling ones later.</li>
-      <li><strong>Flip down</strong> the people it can't be by tapping their tiles.</li>
-      <li><strong>Lock in your guess</strong> when you dare: switch to "Guess", tap a tile, confirm. You get one shot and no take-backs.</li>
-      <li><strong>Reveal.</strong> Every tile drops except the mystery person, and you see who guessed whom.</li>
+      <li><strong>Tap who you think it is</strong> and press Submit. You can change your answer until the reveal.</li>
+      <li><strong>Reveal.</strong> Once everyone has submitted, whoever runs the game shows the answer, and you see who guessed whom.</li>
     </ol>
   </section>
 
   <section>
     <h2>Points</h2>
-    <p>The earlier you lock in, the more a correct guess is worth.</p>
+    <p>The earlier you answer, the more a correct guess is worth.</p>
     <div class="points">
       <div class="pt"><b>5</b><span>Clue 1</span></div>
       <div class="pt"><b>4</b><span>Clue 2</span></div>
@@ -149,17 +148,14 @@
     <h2>Try it</h2>
     <p>A practice round with a made-up team. Nobody sees this but you.</p>
     <div class="demo-head">
-      <div class="seg" role="group" aria-label="Board mode">
-        <button type="button" id="mFlip" class="on">Flip down</button>
-        <button type="button" id="mGuess">Guess</button>
-      </div>
+      <span class="caption">Tap who you think it is, then submit.</span>
       <span class="worth" id="worth"></span>
     </div>
     <div class="clues" id="clues"></div>
     <div class="board" id="board"></div>
     <div class="demo-actions">
       <button type="button" class="btn accent" id="nextClue">Next clue</button>
-      <button type="button" class="btn primary" id="lock" hidden></button>
+      <button type="button" class="btn primary" id="lock"></button>
       <button type="button" class="btn" id="again" hidden>Play again</button>
     </div>
     <p class="result" id="result" role="status"></p>
@@ -181,13 +177,11 @@
     ['Who brought the presents when you were a kid?', 'La Befana, on a broom, on 6 January'],
   ];
   const $ = id => document.getElementById(id);
-  let k, mode, down, pick, done;
+  let k, pick, done;
   const pts = () => Math.max(1, 6 - k);
 
-  function reset() { k = 1; mode = 'flip'; down = new Set(); pick = null; done = false; $('result').textContent = ''; draw(); }
+  function reset() { k = 1; pick = null; done = false; $('result').textContent = ''; draw(); }
   function draw() {
-    $('mFlip').className = mode === 'flip' ? 'on' : '';
-    $('mGuess').className = mode === 'guess' ? 'on' : '';
     $('worth').textContent = `Clue ${k} of ${CLUES.length} · worth ${pts()} pt${pts() === 1 ? '' : 's'}`;
     $('clues').replaceChildren(...CLUES.slice(0, done ? CLUES.length : k).map(([q, a], i) => {
       const d = document.createElement('div'); d.className = 'clue' + (!done && i === k - 1 ? ' new' : '');
@@ -197,23 +191,16 @@
     }));
     $('board').replaceChildren(...TEAM.map(([name, col]) => {
       const b = document.createElement('button'); b.type = 'button'; b.disabled = done;
-      const isDown = done ? name !== ANSWER : down.has(name);
-      b.className = 'tile' + (isDown ? ' down' : '') + (!done && pick === name ? ' pick' : '') + (done && name === ANSWER ? ' hit' : '');
+      b.className = 'tile' + (done && name !== ANSWER ? ' down' : '') + (!done && pick === name ? ' pick' : '') + (done && name === ANSWER ? ' hit' : '');
       const i = document.createElement('i'); i.style.background = col; i.textContent = name[0];
       b.append(i, name);
-      b.onclick = () => {
-        if (mode === 'flip') { down.has(name) ? down.delete(name) : down.add(name); if (pick === name) pick = null; }
-        else { pick = pick === name ? null : name; down.delete(name); }
-        draw();
-      };
+      b.onclick = () => { pick = pick === name ? null : name; draw(); };
       return b;
     }));
     $('nextClue').hidden = done; $('nextClue').disabled = k >= CLUES.length;
-    $('lock').hidden = done || !pick; $('lock').textContent = pick ? `Lock in ${pick} for ${pts()} pt${pts() === 1 ? '' : 's'}` : '';
+    $('lock').hidden = done; $('lock').disabled = !pick; $('lock').textContent = pick ? `Submit ${pick}` : 'Submit';
     $('again').hidden = !done;
   }
-  $('mFlip').onclick = () => { mode = 'flip'; pick = null; draw(); };
-  $('mGuess').onclick = () => { mode = 'guess'; draw(); };
   $('nextClue').onclick = () => { if (k < CLUES.length) { k++; draw(); } };
   $('lock').onclick = () => {
     const ok = pick === ANSWER, won = pts();
